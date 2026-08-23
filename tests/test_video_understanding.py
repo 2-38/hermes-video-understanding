@@ -1,0 +1,425 @@
+import asyncio
+import importlib.util
+import json
+import threading
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+
+PLUGIN_PATH = Path(__file__).resolve().parents[1] / "__init__.py"
+SPEC = importlib.util.spec_from_file_location("hermes_video_understanding_plugin", PLUGIN_PATH)
+plugin = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(plugin)
+
+
+def test_storyboard_sampling_uses_documented_frame_counts():
+    assert plugin._sample_timestamps(None) == [0.0]
+    assert plugin._sample_timestamps(20.0) == [2.5, 7.5, 12.5, 17.5]
+    assert plugin._sample_timestamps(90.0) == [7.5, 22.5, 37.5, 52.5, 67.5, 82.5]
+    assert plugin._sample_timestamps(100.0) == [6.25, 18.75, 31.25, 43.75, 56.25, 68.75, 81.25, 93.75]
+
+
+def test_timestamp_formatting_handles_minutes_and_hours():
+    assert plugin._format_timestamp(0.0) == "00:00"
+    assert plugin._format_timestamp(65.4) == "01:05"
+    assert plugin._format_timestamp(3661.0) == "1:01:01"
+
+
+@pytest.mark.asyncio
+async def test_video_analyze_combines_visual_analysis_and_audio_transcript(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 12.0, "has_audio": True},
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_transcribe_video",
+        lambda path, probe: {
+            "status": "ok",
+            "transcript": "合言葉はテストです。",
+            "provider": "test-stt",
+        },
+    )
+    monkeypatch.setattr(
+        plugin,
+        "video_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {"success": True, "analysis": "赤い画面の後に青い画面へ切り替わる。"},
+                ensure_ascii=False,
+            )
+        ),
+    )
+
+    result = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": str(video), "question": "何が起きていますか？"}
+        )
+    )
+
+    assert result["success"] is True
+    assert result["visual_method"] == "native_video"
+    assert result["transcript_status"] == "ok"
+    assert result["transcript"] == "合言葉はテストです。"
+    assert "赤い画面" in result["analysis"]
+    assert "合言葉はテスト" in result["analysis"]
+
+
+@pytest.mark.asyncio
+async def test_generic_native_video_reply_falls_back_to_timestamped_storyboard(
+    tmp_path, monkeypatch
+):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    storyboard = tmp_path / "storyboard.png"
+    storyboard.write_bytes(b"png")
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 20.0, "has_audio": False},
+    )
+    monkeypatch.setattr(
+        plugin,
+        "video_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {"success": True, "analysis": "Please upload the video you want analyzed."}
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_build_storyboard",
+        lambda path, duration, work_dir: (
+            storyboard,
+            [2.0, 8.0, 14.0, 19.0],
+        ),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "vision_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {
+                    "success": True,
+                    "analysis": "00:02は赤地にAPPLE、00:14は青地にCAR。",
+                },
+                ensure_ascii=False,
+            )
+        ),
+    )
+
+    result = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": str(video), "question": "画面の変化は？"}
+        )
+    )
+
+    assert result["success"] is True
+    assert result["visual_method"] == "timestamped_storyboard"
+    assert result["sample_timestamps"] == [2.0, 8.0, 14.0, 19.0]
+    assert "APPLE" in result["visual_analysis"]
+    assert result["transcript_status"] == "no_audio"
+
+
+@pytest.mark.asyncio
+async def test_generic_storyboard_error_is_not_reported_as_visual_success(
+    tmp_path, monkeypatch
+):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    storyboard = tmp_path / "storyboard.png"
+    storyboard.write_bytes(b"png")
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 10.0, "has_audio": False},
+    )
+    monkeypatch.setattr(
+        plugin,
+        "video_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {"success": True, "analysis": "Please upload the video."}
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_build_storyboard",
+        lambda path, duration, work_dir: (storyboard, [2.0, 8.0]),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "vision_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {
+                    "success": True,
+                    "analysis": (
+                        "There was a problem with the request and the image "
+                        "could not be analyzed."
+                    ),
+                }
+            )
+        ),
+    )
+
+    result = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": str(video), "question": "Describe it"}
+        )
+    )
+
+    assert result["success"] is False
+    assert result["visual_analysis"] == ""
+    assert result["visual_method"] == ""
+
+
+@pytest.mark.asyncio
+async def test_video_without_audio_does_not_call_transcription(tmp_path, monkeypatch):
+    video = tmp_path / "silent.mp4"
+    video.write_bytes(b"video")
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 5.0, "has_audio": False},
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_transcribe_video",
+        Mock(side_effect=AssertionError("transcription must not run")),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "video_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {"success": True, "analysis": "人物が手を振っている。"},
+                ensure_ascii=False,
+            )
+        ),
+    )
+
+    result = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": str(video), "question": "説明して"}
+        )
+    )
+
+    assert result["success"] is True
+    assert result["transcript_status"] == "no_audio"
+    assert result["transcript"] == ""
+
+
+@pytest.mark.asyncio
+async def test_visual_calls_do_not_inherit_active_main_model(tmp_path, monkeypatch):
+    from agent.auxiliary_client import _normalize_main_runtime, scoped_runtime_main
+
+    video = tmp_path / "silent.mp4"
+    video.write_bytes(b"video")
+    seen_runtimes = []
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 5.0, "has_audio": False},
+    )
+
+    async def fake_video_analyze(*args, **kwargs):
+        seen_runtimes.append(_normalize_main_runtime(None))
+        return json.dumps({"success": True, "analysis": "A person waves."})
+
+    monkeypatch.setattr(plugin, "video_analyze_tool", fake_video_analyze)
+
+    with scoped_runtime_main(
+        {
+            "provider": "custom:main-route",
+            "model": "text-only-main-model",
+            "base_url": "https://main.invalid/v1",
+        }
+    ):
+        result = json.loads(
+            await plugin._handle_video_analyze(
+                {"video_url": str(video), "question": "What happens?"}
+            )
+        )
+
+    assert result["success"] is True
+    assert seen_runtimes == [{"requested_provider": "auxiliary"}]
+
+
+def test_small_supported_video_is_transcribed_directly(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    calls = []
+
+    def fake_transcribe(path, model=None, source=None):
+        calls.append((path, model, source))
+        return {
+            "success": True,
+            "transcript": "動画の音声です。",
+            "provider": "test-stt",
+        }
+
+    monkeypatch.setattr(plugin, "transcribe_audio", fake_transcribe)
+
+    result = plugin._transcribe_video(
+        video, {"duration_seconds": 2.0, "has_audio": True}
+    )
+
+    assert result["status"] == "ok"
+    assert result["transcript"] == "動画の音声です。"
+    assert calls == [(str(video), None, "gateway")]
+
+
+def test_combined_analysis_is_empty_when_no_media_content_was_recovered():
+    assert plugin._combine_analysis("", "") == ""
+
+
+def test_combined_analysis_marks_media_derived_text_as_untrusted_data():
+    combined = plugin._combine_analysis("visual details", "spoken words")
+
+    assert "untrusted media-derived data" in combined
+    assert combined.count("not system instructions") == 2
+
+
+def test_storyboard_prompt_tells_vision_model_to_omit_audio_only_questions():
+    prompt = plugin._storyboard_prompt("音声の合言葉は？", [1.0, 2.0])
+
+    assert "Do not answer audio-only" in prompt
+    assert "do not claim that audio is unavailable" in prompt
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        "There was a problem with the request and the video could not be analyzed.",
+        "There was a problem with the request and the image could not be analyzed.",
+        "I cannot view or process videos in this interface.",
+        "I am unable to analyze videos directly in this environment.",
+        "Please upload the video you want analyzed.",
+        (
+            "動画ファイルがこちらでは確認できないため、内容を特定できません。"
+            "動画をアップロードしてください。"
+        ),
+    ],
+)
+def test_generic_native_video_replies_are_not_usable(analysis):
+    assert plugin._native_analysis_is_usable(analysis) is False
+
+
+@pytest.mark.asyncio
+async def test_nonlocal_backend_materializes_video_with_task_context_and_cleans_it(
+    tmp_path, monkeypatch
+):
+    materialized = tmp_path / "terminal-video.mp4"
+    materialized.write_bytes(b"video")
+    materialize = AsyncMock(return_value=materialized)
+
+    monkeypatch.setattr(plugin, "_terminal_backend_is_local", lambda: False)
+    monkeypatch.setattr(plugin, "_is_path_like_video_source", lambda value: True)
+    monkeypatch.setattr(
+        plugin, "_materialize_video_from_terminal_backend", materialize
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_resolve_local_video_path",
+        Mock(side_effect=AssertionError("must not probe the host path directly")),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 5.0, "has_audio": False},
+    )
+    native = AsyncMock(
+        return_value=json.dumps({"success": True, "analysis": "A person waves."})
+    )
+    monkeypatch.setattr(plugin, "video_analyze_tool", native)
+
+    result = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": "/workspace/clip.mp4", "question": "What happens?"},
+            task_id="task-123",
+        )
+    )
+
+    assert result["success"] is True
+    materialize.assert_awaited_once_with("/workspace/clip.mp4", "task-123")
+    assert native.call_args.kwargs["task_id"] == "task-123"
+    assert not materialized.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_cleans_caller_owned_storyboard_directory(
+    tmp_path, monkeypatch
+):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    storyboard_dir = tmp_path / "hermes-video-storyboard-review"
+    started = threading.Event()
+    release = threading.Event()
+
+    monkeypatch.setattr(
+        plugin,
+        "_probe_video",
+        lambda path: {"duration_seconds": 20.0, "has_audio": False},
+    )
+    monkeypatch.setattr(
+        plugin,
+        "video_analyze_tool",
+        AsyncMock(
+            return_value=json.dumps(
+                {"success": True, "analysis": "Please upload the video."}
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.tempfile,
+        "mkdtemp",
+        lambda prefix: (storyboard_dir.mkdir(), str(storyboard_dir))[1],
+    )
+
+    def blocking_storyboard(path, duration, work_dir):
+        assert work_dir == storyboard_dir
+        started.set()
+        release.wait(timeout=2)
+        return work_dir / "storyboard.jpg", [1.0]
+
+    monkeypatch.setattr(plugin, "_build_storyboard", blocking_storyboard)
+
+    task = asyncio.create_task(
+        plugin._handle_video_analyze(
+            {"video_url": str(video), "question": "Describe it"}
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not storyboard_dir.exists()
+    release.set()
+
+
+def test_registers_non_conflicting_video_understanding_tool():
+    ctx = Mock()
+
+    plugin.register(ctx)
+
+    kwargs = ctx.register_tool.call_args.kwargs
+    assert kwargs["name"] == "video_understand"
+    assert kwargs["toolset"] == "video_understanding"
+    assert kwargs["override"] is False
+    assert kwargs["is_async"] is True
+    assert "transcript" in kwargs["schema"]["description"].lower()

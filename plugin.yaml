@@ -1,0 +1,13 @@
+name: video-understanding
+version: 1.0.0
+manifest_version: 1
+api_version: 1
+description: Combine native video vision, storyboard fallback, and Hermes STT transcription
+author: Kan Ninomiya
+license: MIT
+homepage: https://github.com/kandotrun/hermes-video-understanding
+tags: [video, vision, transcription, multimodal, gateway]
+provides_tools:
+  - video_understand
+python_dependencies:
+  - "Pillow>=10,<13"
