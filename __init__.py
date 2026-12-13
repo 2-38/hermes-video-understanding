@@ -123,7 +123,13 @@ def _probe_video(path: Path) -> Dict[str, Any]:
         )
         data = json.loads(proc.stdout or "{}")
         raw_duration = (data.get("format") or {}).get("duration")
-        duration = float(raw_duration) if raw_duration not in (None, "", "N/A") else None
+        # An unusable duration does not invalidate the stream list.
+        try:
+            duration = float(raw_duration)
+        except (TypeError, ValueError, OverflowError):
+            duration = None
+        if duration is not None and (not math.isfinite(duration) or duration < 0):
+            duration = None
         has_audio = any(
             stream.get("codec_type") == "audio" for stream in data.get("streams") or []
         )
@@ -236,7 +242,7 @@ def _transcribe_video(path: Path, probe: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _sample_timestamps(duration_seconds: Optional[float]) -> list[float]:
-    if not duration_seconds or duration_seconds <= 0:
+    if not duration_seconds or not math.isfinite(duration_seconds) or duration_seconds <= 0:
         return [0.0]
     if duration_seconds <= 20:
         count = 4

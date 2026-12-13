@@ -15,8 +15,23 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(plugin)
 
 
+@pytest.mark.parametrize("duration", ["NaN", "inf", "-1", "bad", "N/A", None])
+def test_unusable_duration_keeps_audio_and_a_single_seek(monkeypatch, duration):
+    probe = {"format": {"duration": duration}, "streams": [{"codec_type": "audio"}]}
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffprobe")
+    monkeypatch.setattr(plugin.subprocess, "run", Mock(return_value=Mock(stdout=json.dumps(probe))))
+
+    metadata = plugin._probe_video(Path("video.mov"))
+
+    assert metadata == {"duration_seconds": None, "has_audio": True}
+    assert plugin._sample_timestamps(metadata["duration_seconds"]) == [0.0]
+    json.dumps(metadata, allow_nan=False)
+
+
 def test_storyboard_sampling_uses_documented_frame_counts():
     assert plugin._sample_timestamps(None) == [0.0]
+    assert plugin._sample_timestamps(float("nan")) == [0.0]
+    assert plugin._sample_timestamps(float("inf")) == [0.0]
     assert plugin._sample_timestamps(20.0) == [2.5, 7.5, 12.5, 17.5]
     assert plugin._sample_timestamps(90.0) == [7.5, 22.5, 37.5, 52.5, 67.5, 82.5]
     assert plugin._sample_timestamps(100.0) == [6.25, 18.75, 31.25, 43.75, 56.25, 68.75, 81.25, 93.75]
