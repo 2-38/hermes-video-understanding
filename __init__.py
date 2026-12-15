@@ -22,15 +22,45 @@ from urllib.parse import unquote
 
 from agent.file_safety import raise_if_read_blocked
 from agent.memory_manager import sanitize_context
-from tools.transcription_tools import MAX_FILE_SIZE, SUPPORTED_FORMATS, transcribe_audio
-from tools.vision_tools import (
-    _is_path_like_video_source,
-    _materialize_video_from_terminal_backend,
-    _terminal_backend_is_local,
-    check_vision_requirements,
-    video_analyze_tool,
-    vision_analyze_tool,
-)
+from tools import vision_tools
+from tools.vision_tools import check_vision_requirements, video_analyze_tool, vision_analyze_tool
+
+try:
+    from speech.transcription.settings import MAX_FILE_SIZE, SUPPORTED_FORMATS
+    from speech.transcription.transcriber import transcribe_audio
+except ModuleNotFoundError as exc:
+    if exc.name not in {"speech", "speech.transcription", "speech.transcription.settings",
+                         "speech.transcription.transcriber"}:
+        raise
+    from tools.transcription_tools import MAX_FILE_SIZE, SUPPORTED_FORMATS, transcribe_audio
+
+if hasattr(vision_tools, "_materialize_video_from_terminal_backend"):
+    from tools.vision_tools import (
+        _is_path_like_video_source,
+        _materialize_video_from_terminal_backend,
+        _terminal_backend_is_local,
+    )
+else:
+    from tools.context import host_feature_enabled
+    from tools.image_source import _is_local_terminal_backend
+
+    def _terminal_backend_is_local() -> bool:
+        if not host_feature_enabled("media_processing"):
+            raise ValueError("Video processing is unavailable on this host.")
+        return _is_local_terminal_backend()
+
+    def _is_path_like_video_source(value: str) -> bool:
+        return not value.lower().startswith(("http://", "https://", "data:"))
+
+    async def _materialize_video_from_terminal_backend(
+        video_url: str, task_id: Optional[str]
+    ) -> Path:
+        # Only paths registered for cleanup by Hermes may be unlinked by the handler.
+        temporary: list[Path] = []
+        path = await vision_tools._materialize_video(video_url, task_id, temporary)
+        if path not in temporary:
+            raise ValueError("Expected a temporary video from the terminal backend.")
+        return path
 
 logger = logging.getLogger(__name__)
 

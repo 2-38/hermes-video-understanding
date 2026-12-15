@@ -52,7 +52,7 @@ Storyboard sampling uses four frames for videos up to 20 seconds, six up to 90 s
 - A working Hermes vision configuration
 - Optional: a configured Hermes STT provider for speech transcription
 
-The standard Hermes installer already includes `ffmpeg`, `ffprobe`, and Pillow. The plugin still declares `Pillow>=10,<13` so compatibility checks can surface a missing or incompatible installation; Hermes does not automatically install third-party plugin dependencies.
+For a new installation, use Hermes Agent **v1.0.4** with its locked Python 3.14 environment and Pillow 13.0.0. Older Hermes hosts may pin earlier Pillow releases. The plugin accepts `Pillow>=10,<14` for compatibility. Upgrade the host to get Pillow 13 fixes before processing untrusted files. Hermes does not automatically install third-party plugin dependencies.
 
 ## Installation
 

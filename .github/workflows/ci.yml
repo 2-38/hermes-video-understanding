@@ -12,6 +12,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            hermes: fcbd1076a93841fa88855acce810e342a5b78101
+            pillow: "12.3.0"
+          - python: "3.14"
+            hermes: 3158e0779add50282a6fa69e16e4eb2a26a9a623 # v1.0.4
+            pillow: "13.0.0"
 
     steps:
       - name: Check out plugin
@@ -22,22 +32,35 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
 
       - name: Check out compatible Hermes source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: NousResearch/hermes-agent
-          ref: fcbd1076a93841fa88855acce810e342a5b78101
+          ref: ${{ matrix.hermes }}
           path: .ci/hermes-agent
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install Hermes and test dependencies
+      - name: Install legacy Hermes and test dependencies
+        if: matrix.python == '3.11'
         run: |
           python -m pip install --editable "$GITHUB_WORKSPACE/.ci/hermes-agent" \
             "pytest>=8,<10" \
             "pytest-asyncio>=0.23,<2"
+
+      - name: Install current Hermes from its lockfile
+        if: matrix.python == '3.14'
+        run: |
+          python -m pip install uv==0.11.11
+          uv sync --locked --project .ci/hermes-agent --group dev --python "$(command -v python)"
+          echo "$GITHUB_WORKSPACE/.ci/hermes-agent/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Verify the host Pillow version
+        env:
+          EXPECTED_PILLOW: ${{ matrix.pillow }}
+        run: python -c 'import os, PIL; assert PIL.__version__ == os.environ["EXPECTED_PILLOW"]'
 
       - name: Run unit tests
         run: python -m pytest tests -q

@@ -446,3 +446,42 @@ def test_registers_non_conflicting_video_understanding_tool():
     assert kwargs["override"] is False
     assert kwargs["is_async"] is True
     assert "transcript" in kwargs["schema"]["description"].lower()
+
+
+def test_storyboard_composes_synthetic_frames_with_host_pillow(tmp_path, monkeypatch):
+    from PIL import Image
+
+    def frame(command, **kwargs):
+        with Image.new("RGB", (480, 360), "white") as image:
+            image.save(command[-1])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", frame)
+    output, times = plugin._build_storyboard(tmp_path / "clip.mp4", 20, tmp_path)
+    assert times == [2.5, 7.5, 12.5, 17.5]
+    with Image.open(output) as sheet:
+        assert sheet.format == "JPEG"
+        assert sheet.size == (1920, 394)
+        assert sheet.getpixel((240, 180)) == (255, 255, 255)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    hasattr(plugin.vision_tools, "_materialize_video_from_terminal_backend"),
+    reason="Hermes 1.x media resolver contract",
+)
+async def test_current_resolver_never_unlinks_an_unowned_path(tmp_path, monkeypatch):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"fixture")
+    monkeypatch.setattr(plugin, "_terminal_backend_is_local", lambda: False)
+    resolve = AsyncMock(return_value=source)
+    monkeypatch.setattr(plugin.vision_tools, "_materialize_video", resolve)
+    response = json.loads(
+        await plugin._handle_video_analyze(
+            {"video_url": "/workspace/clip.mp4", "question": "Describe."}, task_id="test"
+        )
+    )
+    assert response["success"] is False
+    resolve.assert_awaited_once_with("/workspace/clip.mp4", "test", [])
+    assert source.read_bytes() == b"fixture"
