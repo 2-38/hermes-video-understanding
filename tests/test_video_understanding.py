@@ -33,6 +33,7 @@ def test_storyboard_sampling_uses_documented_frame_counts():
     assert plugin._sample_timestamps(float("nan")) == [0.0]
     assert plugin._sample_timestamps(float("inf")) == [0.0]
     assert plugin._sample_timestamps(20.0) == [2.5, 7.5, 12.5, 17.5]
+    assert plugin._sample_timestamps(42.67)[1] == 10.667
     assert plugin._sample_timestamps(90.0) == [7.5, 22.5, 37.5, 52.5, 67.5, 82.5]
     assert plugin._sample_timestamps(100.0) == [6.25, 18.75, 31.25, 43.75, 56.25, 68.75, 81.25, 93.75]
 

@@ -252,7 +252,7 @@ def _sample_timestamps(duration_seconds: Optional[float]) -> list[float]:
         count = 8
     # ffmpeg seeks at millisecond precision. Rounding can repeat a frame
     # or land exactly at EOF for clips only a few milliseconds long.
-    samples = (round(duration_seconds * ((index + 0.5) / count), 3) for index in range(count))
+    samples = (round(duration_seconds * (index + 0.5) / count, 3) for index in range(count))
     return list(dict.fromkeys(time for time in samples if time < duration_seconds)) or [0.0]
 
 
