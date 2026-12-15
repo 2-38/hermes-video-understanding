@@ -10,4 +10,4 @@ tags: [video, vision, transcription, multimodal, gateway]
 provides_tools:
   - video_understand
 python_dependencies:
-  - "Pillow>=10,<13"
+  - "Pillow>=10,<14"
