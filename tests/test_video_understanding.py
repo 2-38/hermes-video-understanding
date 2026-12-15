@@ -37,6 +37,13 @@ def test_storyboard_sampling_uses_documented_frame_counts():
     assert plugin._sample_timestamps(100.0) == [6.25, 18.75, 31.25, 43.75, 56.25, 68.75, 81.25, 93.75]
 
 
+@pytest.mark.parametrize("duration", [0.0004, 0.001, 0.002, 0.004])
+def test_short_clips_only_seek_distinct_milliseconds_before_eof(duration):
+    times = plugin._sample_timestamps(duration)
+    assert times and times == sorted(set(times))
+    assert all(0 <= time < duration for time in times)
+
+
 def test_timestamp_formatting_handles_minutes_and_hours():
     assert plugin._format_timestamp(0.0) == "00:00"
     assert plugin._format_timestamp(65.4) == "01:05"
