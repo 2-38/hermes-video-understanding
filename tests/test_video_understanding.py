@@ -45,6 +45,12 @@ def test_short_clips_only_seek_distinct_milliseconds_before_eof(duration):
     assert all(0 <= time < duration for time in times)
 
 
+def test_storyboard_labels_carry_rounded_seconds_into_the_next_minute_and_hour():
+    assert plugin._format_timestamp(59.4) == "00:59"
+    assert plugin._format_timestamp(59.6) == "01:00"
+    assert plugin._format_timestamp(3599.6) == "1:00:00"
+
+
 def test_timestamp_formatting_handles_minutes_and_hours():
     assert plugin._format_timestamp(0.0) == "00:00"
     assert plugin._format_timestamp(65.4) == "01:05"
