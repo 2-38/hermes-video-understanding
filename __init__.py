@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import raise_if_read_blocked
 from agent.memory_manager import sanitize_context
@@ -114,10 +114,18 @@ VIDEO_ANALYZE_SCHEMA = {
 
 def _resolve_local_video_path(video_url: str) -> Optional[Path]:
     value = str(video_url or "").strip()
-    if value.startswith("file://"):
-        value = unquote(value[7:])
-    if value.startswith(("http://", "https://")):
+    if not value or "\x00" in value:
         return None
+    lower = value.lower()
+    if lower.startswith(("http://", "https://", "data:")):
+        return None
+    if lower.startswith("file://"):
+        parsed = urlsplit(value)
+        if parsed.netloc.lower() not in ("", "localhost"):
+            return None
+        value = unquote(parsed.path)
+        if not value or "\x00" in value:
+            return None
     path = Path(os.path.expanduser(value))
     if not path.is_file():
         return None
