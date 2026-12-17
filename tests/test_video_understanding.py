@@ -491,3 +491,27 @@ async def test_current_resolver_never_unlinks_an_unowned_path(tmp_path, monkeypa
     assert response["success"] is False
     resolve.assert_awaited_once_with("/workspace/clip.mp4", "test", [])
     assert source.read_bytes() == b"fixture"
+
+
+def test_resolve_local_video_path_handles_file_uris_remote_schemes_and_nul_bytes(
+    tmp_path, monkeypatch
+):
+    clip = tmp_path / "my clip.mp4"
+    clip.write_bytes(b"video")
+    hash_clip = tmp_path / "clip#1.mp4"
+    hash_clip.write_bytes(b"video")
+    remote_shadow = tmp_path / "remote.example" / "clip.mp4"
+    remote_shadow.parent.mkdir()
+    remote_shadow.write_bytes(b"shadow")
+    monkeypatch.chdir(tmp_path)
+
+    encoded = clip.as_posix().replace(" ", "%20")
+    assert plugin._resolve_local_video_path(f"file://{encoded}") == clip
+    assert plugin._resolve_local_video_path(f"file://localhost{encoded}") == clip
+    assert plugin._resolve_local_video_path(f"FILE://{encoded}") == clip
+    assert plugin._resolve_local_video_path(str(hash_clip)) == hash_clip
+    assert plugin._resolve_local_video_path("file://remote.example/clip.mp4") is None
+    assert plugin._resolve_local_video_path("HTTPS://example.com/clip.mp4") is None
+    assert plugin._resolve_local_video_path("data:video/mp4;base64,AAAA") is None
+    assert plugin._resolve_local_video_path(f"{clip}\x00bad") is None
+    assert plugin._resolve_local_video_path(f"file://{encoded}%00bad") is None
