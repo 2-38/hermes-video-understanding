@@ -515,3 +515,12 @@ def test_resolve_local_video_path_handles_file_uris_remote_schemes_and_nul_bytes
     assert plugin._resolve_local_video_path("data:video/mp4;base64,AAAA") is None
     assert plugin._resolve_local_video_path(f"{clip}\x00bad") is None
     assert plugin._resolve_local_video_path(f"file://{encoded}%00bad") is None
+
+
+@pytest.mark.parametrize("format_data", [["broken"], {"duration": True}])
+def test_malformed_format_and_stream_entries_keep_valid_audio(monkeypatch, format_data):
+    probe = {"format": format_data, "streams": [None, {"codec_type": "audio"}]}
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffprobe")
+    monkeypatch.setattr(plugin.subprocess, "run", Mock(return_value=Mock(stdout=json.dumps(probe))))
+
+    assert plugin._probe_video(Path("video.mov")) == {"duration_seconds": None, "has_audio": True}
