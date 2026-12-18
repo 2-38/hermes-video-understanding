@@ -160,16 +160,18 @@ def _probe_video(path: Path) -> Dict[str, Any]:
             stdin=subprocess.DEVNULL,
         )
         data = json.loads(proc.stdout or "{}")
-        raw_duration = (data.get("format") or {}).get("duration")
+        format_data = data.get("format")
+        raw_duration = format_data.get("duration") if isinstance(format_data, dict) else None
         # An unusable duration does not invalidate the stream list.
         try:
-            duration = float(raw_duration)
+            duration = None if isinstance(raw_duration, bool) else float(raw_duration)
         except (TypeError, ValueError, OverflowError):
             duration = None
         if duration is not None and (not math.isfinite(duration) or duration < 0):
             duration = None
         has_audio = any(
-            stream.get("codec_type") == "audio" for stream in data.get("streams") or []
+            isinstance(stream, dict) and stream.get("codec_type") == "audio"
+            for stream in data.get("streams") or []
         )
         return {"duration_seconds": duration, "has_audio": has_audio}
     except Exception as exc:  # best-effort metadata; analysis can still continue
