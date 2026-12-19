@@ -524,3 +524,34 @@ def test_malformed_format_and_stream_entries_keep_valid_audio(monkeypatch, forma
     monkeypatch.setattr(plugin.subprocess, "run", Mock(return_value=Mock(stdout=json.dumps(probe))))
 
     assert plugin._probe_video(Path("video.mov")) == {"duration_seconds": None, "has_audio": True}
+
+
+def test_failed_direct_transcription_retries_extracted_audio_and_cleans_up(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    extracted = []
+
+    def extract(path, work_dir):
+        assert path == video
+        audio = Path(work_dir) / "track.m4a"
+        audio.write_bytes(b"audio")
+        extracted.append(audio)
+        return audio, ""
+
+    def transcribe(path, *_):
+        if path == str(video):
+            return {"success": False, "error": "unsupported container"}
+        assert Path(path) == extracted[0] and extracted[0].is_file()
+        return {"success": True, "transcript": " recovered ", "provider": "fallback"}
+
+    monkeypatch.setattr(plugin, "SUPPORTED_FORMATS", {".mp4"})
+    monkeypatch.setattr(plugin, "_extract_audio_for_stt", extract)
+    calls = Mock(side_effect=transcribe)
+    monkeypatch.setattr(plugin, "transcribe_audio", calls)
+    result = plugin._transcribe_video(video, {"has_audio": True})
+    assert calls.call_count == 2
+    assert result["status"] == "ok"
+    assert result["transcript"] == "recovered"
+    assert result["provider"] == "fallback"
+    assert not extracted[0].exists()
+    assert video.read_bytes() == b"video"
