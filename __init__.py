@@ -134,8 +134,8 @@ def _resolve_local_video_path(video_url: str) -> Optional[Path]:
 
 
 def _ffmpeg_local_input(path: Path) -> str:
-    """Prefix an absolute path with ``file:`` so FFmpeg/FFprobe never parses it as an option or protocol."""
-    return f"file:{os.path.abspath(path)}"
+    """Prefix a resolved path with ``file:`` so FFmpeg/FFprobe never parses it as an option or protocol."""
+    return f"file:{os.path.realpath(path)}"
 
 
 def _probe_video(path: Path) -> Dict[str, Any]:
@@ -206,7 +206,7 @@ def _extract_audio_for_stt(video_path: Path, work_dir: str) -> tuple[Optional[Pa
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None, "ffmpeg not found"
-    output = Path(os.path.abspath(work_dir)) / "audio.m4a"
+    output = Path(os.path.realpath(work_dir)) / "audio.m4a"
     try:
         proc = subprocess.run(
             [
@@ -322,7 +322,7 @@ def _build_storyboard(
 
     from PIL import Image, ImageDraw
 
-    work_dir = Path(os.path.abspath(work_dir))
+    work_dir = Path(os.path.realpath(work_dir))
     input_spec = _ffmpeg_local_input(path)
     timestamps = _sample_timestamps(duration_seconds)
     frames: list[tuple[Path, float]] = []

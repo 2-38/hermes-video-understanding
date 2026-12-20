@@ -564,7 +564,7 @@ def test_ffmpeg_and_ffprobe_guard_relative_special_filenames(tmp_path, monkeypat
 
     monkeypatch.chdir(tmp_path)
     video = Path(name)
-    expected_input = f"file:{os.path.abspath(video)}"
+    expected_input = f"file:{os.path.realpath(video)}"
     seen_commands = []
 
     def fake_run(command, **kwargs):
@@ -625,7 +625,26 @@ def test_extract_audio_uses_fixed_short_output_name_for_long_video_stems(tmp_pat
 
     extracted, error = plugin._extract_audio_for_stt(long_video, str(work_dir))
 
+    expected_output = Path(os.path.realpath(work_dir)) / "audio.m4a"
     assert error == ""
-    assert extracted == work_dir / "audio.m4a"
-    assert captured_outputs == [work_dir / "audio.m4a"]
+    assert extracted == expected_output
+    assert captured_outputs == [expected_output]
+
+
+def test_ffmpeg_local_input_preserves_symlink_dotdot_target(tmp_path):
+    media_root = tmp_path / "media"
+    media_sub = media_root / "subdir"
+    media_sub.mkdir(parents=True)
+    real_clip = media_root / "clip.mp4"
+    real_clip.write_bytes(b"video")
+
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    link = videos_dir / "link"
+    link.symlink_to(media_sub)
+
+    symlink_dotdot_path = link / ".." / "clip.mp4"
+    assert symlink_dotdot_path.is_file()
+    assert plugin._ffmpeg_local_input(symlink_dotdot_path) == f"file:{os.path.realpath(real_clip)}"
+
 
