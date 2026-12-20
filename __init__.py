@@ -133,6 +133,11 @@ def _resolve_local_video_path(video_url: str) -> Optional[Path]:
     return path
 
 
+def _ffmpeg_local_input(path: Path) -> str:
+    """Prefix a resolved path with ``file:`` so FFmpeg/FFprobe never parses it as an option or protocol."""
+    return f"file:{os.path.realpath(path)}"
+
+
 def _probe_video(path: Path) -> Dict[str, Any]:
     """Return duration and audio-stream presence using ffprobe."""
     ffprobe = shutil.which("ffprobe")
@@ -149,7 +154,7 @@ def _probe_video(path: Path) -> Dict[str, Any]:
                 "format=duration:stream=codec_type",
                 "-of",
                 "json",
-                str(path),
+                _ffmpeg_local_input(path),
             ],
             check=True,
             capture_output=True,
@@ -201,7 +206,7 @@ def _extract_audio_for_stt(video_path: Path, work_dir: str) -> tuple[Optional[Pa
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None, "ffmpeg not found"
-    output = Path(work_dir) / f"{video_path.stem or 'video'}-audio.m4a"
+    output = Path(os.path.realpath(work_dir)) / "audio.m4a"
     try:
         proc = subprocess.run(
             [
@@ -209,7 +214,7 @@ def _extract_audio_for_stt(video_path: Path, work_dir: str) -> tuple[Optional[Pa
                 "-nostdin",
                 "-y",
                 "-i",
-                str(video_path),
+                _ffmpeg_local_input(video_path),
                 "-vn",
                 "-ac",
                 "1",
@@ -317,6 +322,8 @@ def _build_storyboard(
 
     from PIL import Image, ImageDraw
 
+    work_dir = Path(os.path.realpath(work_dir))
+    input_spec = _ffmpeg_local_input(path)
     timestamps = _sample_timestamps(duration_seconds)
     frames: list[tuple[Path, float]] = []
 
@@ -330,7 +337,7 @@ def _build_storyboard(
                 "-ss",
                 f"{timestamp:.3f}",
                 "-i",
-                str(path),
+                input_spec,
                 "-frames:v",
                 "1",
                 "-vf",

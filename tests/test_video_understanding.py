@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+import os
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -555,3 +556,95 @@ def test_failed_direct_transcription_retries_extracted_audio_and_cleans_up(tmp_p
     assert result["provider"] == "fallback"
     assert not extracted[0].exists()
     assert video.read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("name", ["-clip.mp4", "2026-12-20T09:10:00.mp4", "concat:a|b.mp4"])
+def test_ffmpeg_and_ffprobe_guard_relative_special_filenames(tmp_path, monkeypatch, name):
+    from PIL import Image
+
+    monkeypatch.chdir(tmp_path)
+    video = Path(name)
+    expected_input = f"file:{os.path.realpath(video)}"
+    seen_commands = []
+
+    def fake_run(command, **kwargs):
+        seen_commands.append(command)
+        if command[0] == "ffprobe":
+            return Mock(
+                returncode=0,
+                stdout=json.dumps({"format": {"duration": "4.0"}, "streams": [{"codec_type": "audio"}]}),
+            )
+        output = Path(command[-1])
+        if output.suffix == ".png":
+            with Image.new("RGB", (480, 360), "white") as image:
+                image.save(output)
+        else:
+            output.write_bytes(b"audio")
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+
+    audio_work = tmp_path / "audio_work"
+    board_work = tmp_path / "board_work"
+    audio_work.mkdir()
+    board_work.mkdir()
+
+    probe = plugin._probe_video(video)
+    extracted, error = plugin._extract_audio_for_stt(video, str(audio_work))
+    storyboard, _ = plugin._build_storyboard(video, 4.0, board_work)
+
+    assert probe == {"duration_seconds": 4.0, "has_audio": True}
+    assert error == ""
+    assert extracted is not None and extracted.name == "audio.m4a"
+    assert storyboard.is_file()
+
+    ffprobe_cmd = seen_commands[0]
+    assert ffprobe_cmd[-1] == expected_input
+    extract_cmd = seen_commands[1]
+    assert extract_cmd[extract_cmd.index("-i") + 1] == expected_input
+    board_cmds = seen_commands[2:]
+    assert board_cmds
+    assert all(cmd[cmd.index("-i") + 1] == expected_input for cmd in board_cmds)
+
+
+def test_extract_audio_uses_fixed_short_output_name_for_long_video_stems(tmp_path, monkeypatch):
+    long_video = tmp_path / (f"{'a' * 250}.mp4")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    captured_outputs = []
+
+    def fake_run(command, **kwargs):
+        output = Path(command[-1])
+        captured_outputs.append(output)
+        output.write_bytes(b"audio")
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+
+    extracted, error = plugin._extract_audio_for_stt(long_video, str(work_dir))
+
+    expected_output = Path(os.path.realpath(work_dir)) / "audio.m4a"
+    assert error == ""
+    assert extracted == expected_output
+    assert captured_outputs == [expected_output]
+
+
+def test_ffmpeg_local_input_preserves_symlink_dotdot_target(tmp_path):
+    media_root = tmp_path / "media"
+    media_sub = media_root / "subdir"
+    media_sub.mkdir(parents=True)
+    real_clip = media_root / "clip.mp4"
+    real_clip.write_bytes(b"video")
+
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    link = videos_dir / "link"
+    link.symlink_to(media_sub)
+
+    symlink_dotdot_path = link / ".." / "clip.mp4"
+    assert symlink_dotdot_path.is_file()
+    assert plugin._ffmpeg_local_input(symlink_dotdot_path) == f"file:{os.path.realpath(real_clip)}"
+
+
