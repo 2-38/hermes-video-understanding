@@ -173,6 +173,14 @@ The test suite covers native analysis, storyboard fallback, transcription routin
 
 This plugin intentionally composes Hermes' existing vision, video, transcription, file-safety, and remote-terminal helpers. Those are internal Python interfaces, so a future Hermes release may require a plugin update. CI is pinned to a known compatible Hermes release, and compatibility changes should be accompanied by tests.
 
+## Feedback & Feature Requests
+
+Both humans and AI agents can submit bug reports or feature requests through the unified intake (please do not include personal data, secrets, or credentials):
+
+- Guide & API spec: https://kan.2-38.com/en/feedback
+- Agent skill: https://kan.2-38.com/SKILL.md
+- Public MCP: `https://kan.2-38.com/mcp` (`get_feedback_challenge` → `submit_feedback` with `project: "kandotrun/hermes-video-understanding"`)
+
 ## License
 
 [MIT](LICENSE) © 2026 Kan Ninomiya.
