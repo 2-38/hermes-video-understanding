@@ -185,9 +185,9 @@ def _probe_video(path: Path) -> Dict[str, Any]:
 
 
 def _successful_transcript(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    if not result.get("success"):
+    if not isinstance(result, dict) or not result.get("success"):
         return None
-    transcript = str(result.get("transcript") or "").strip()
+    transcript = sanitize_context(str(result.get("transcript") or "")).strip()
     if not transcript:
         return {
             "status": "no_speech",
@@ -628,7 +628,10 @@ async def _analyze_video_source(
     if transcript_result.get("status") == "error" and transcript_result.get("error"):
         warnings.append(f"Audio transcription failed: {transcript_result['error']}")
 
-    transcript = str(transcript_result.get("transcript") or "").strip()
+    transcript = sanitize_context(str(transcript_result.get("transcript") or "")).strip()
+    transcript_status = transcript_result.get("status")
+    if transcript_status == "ok" and not transcript:
+        transcript_status = "no_speech"
     combined = _combine_analysis(visual_analysis, transcript)
     success = bool(visual_analysis or transcript)
 
@@ -638,7 +641,7 @@ async def _analyze_video_source(
         "visual_analysis": visual_analysis,
         "visual_method": visual_method,
         "transcript": transcript,
-        "transcript_status": transcript_result.get("status"),
+        "transcript_status": transcript_status,
         "transcript_provider": transcript_result.get("provider"),
         "duration_seconds": probe.get("duration_seconds"),
         "sample_timestamps": sample_timestamps,
