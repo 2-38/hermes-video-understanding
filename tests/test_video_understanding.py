@@ -790,3 +790,61 @@ def test_storyboard_does_not_repeat_zero_seek_when_all_frames_fail(tmp_path, mon
     assert seen_seeks == [0.0]
 
 
+def test_storyboard_stops_when_total_budget_is_exhausted_and_keeps_collected_frames(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    from PIL import Image
+
+    now = [0.0]
+    seen = []
+
+    def fake_run(command, **kwargs):
+        seek = float(command[command.index("-ss") + 1])
+        seen.append((seek, kwargs["timeout"]))
+        if seek == 6.25:
+            now[0] += 5.0
+            with Image.new("RGB", (480, 360), "white") as image:
+                image.save(command[-1])
+            return Mock(returncode=0)
+        if seek == 18.75:
+            now[0] += 45.0
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        now[0] += 40.0
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin.time, "monotonic", lambda: now[0])
+
+    output, times = plugin._build_storyboard(tmp_path / "slow.mp4", 100.0, tmp_path)
+
+    assert seen == [(6.25, 45.0), (18.75, 45.0), (31.25, 40.0)]
+    assert times == [6.25]
+    assert output.is_file()
+
+
+def test_storyboard_aborts_before_fallback_when_consecutive_timeouts_exhaust_budget(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    now = [0.0]
+    seen_seeks = []
+
+    def fake_run(command, **kwargs):
+        seen_seeks.append(float(command[command.index("-ss") + 1]))
+        now[0] += kwargs["timeout"]
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin.time, "monotonic", lambda: now[0])
+
+    with pytest.raises(RuntimeError, match="could not extract any video frames"):
+        plugin._build_storyboard(tmp_path / "stalled.mp4", 100.0, tmp_path)
+
+    assert seen_seeks == [6.25, 18.75]
+    assert now[0] == plugin._STORYBOARD_TOTAL_TIMEOUT_SECONDS
+
+
