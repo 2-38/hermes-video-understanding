@@ -724,3 +724,69 @@ async def test_video_analyze_sanitizes_transcript_and_downgrades_empty_sanitized
     assert "Speech transcript" not in result["analysis"]
 
 
+def test_storyboard_falls_back_to_start_when_container_duration_seeks_miss_eof(
+    tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    seen_seeks = []
+
+    def fake_run(command, **kwargs):
+        seek = float(command[command.index("-ss") + 1])
+        seen_seeks.append(seek)
+        if seek == 0.0:
+            with Image.new("RGB", (480, 360), "blue") as image:
+                image.save(command[-1])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+
+    output, times = plugin._build_storyboard(tmp_path / "truncated.mp4", 20.0, tmp_path)
+
+    assert seen_seeks == [2.5, 7.5, 12.5, 17.5, 0.0]
+    assert times == [0.0]
+    assert output.is_file()
+    with Image.open(output) as sheet:
+        assert sheet.size == (480, 394)
+
+
+def test_storyboard_skips_timed_out_frame_and_keeps_remaining_samples(tmp_path, monkeypatch):
+    import subprocess
+    from PIL import Image
+
+    def fake_run(command, **kwargs):
+        seek = float(command[command.index("-ss") + 1])
+        if seek == 2.5:
+            Path(command[-1]).write_bytes(b"partial")
+            raise subprocess.TimeoutExpired(command, 45)
+        with Image.new("RGB", (480, 360), "white") as image:
+            image.save(command[-1])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+
+    output, times = plugin._build_storyboard(tmp_path / "clip.mp4", 20.0, tmp_path)
+
+    assert times == [7.5, 12.5, 17.5]
+    assert not (tmp_path / "frame-00.png").exists()
+    assert output.is_file()
+
+
+def test_storyboard_does_not_repeat_zero_seek_when_all_frames_fail(tmp_path, monkeypatch):
+    seen_seeks = []
+
+    def fake_run(command, **kwargs):
+        seen_seeks.append(float(command[command.index("-ss") + 1]))
+        return Mock(returncode=1)
+
+    monkeypatch.setattr(plugin.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(plugin.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="could not extract any video frames"):
+        plugin._build_storyboard(tmp_path / "broken.mp4", None, tmp_path)
+
+    assert seen_seeks == [0.0]
+
+
