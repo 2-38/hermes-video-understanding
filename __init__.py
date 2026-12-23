@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import unquote, urlsplit
@@ -310,25 +311,18 @@ def _format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def _build_storyboard(
-    path: Path,
-    duration_seconds: Optional[float],
-    work_dir: Path,
-) -> tuple[Path, list[float]]:
-    """Extract timestamped representative frames into one chronological image."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("ffmpeg not found")
+_STORYBOARD_FRAME_TIMEOUT_SECONDS = 45.0
+_STORYBOARD_TOTAL_TIMEOUT_SECONDS = 90.0
 
-    from PIL import Image, ImageDraw
 
-    work_dir = Path(os.path.realpath(work_dir))
-    input_spec = _ffmpeg_local_input(path)
-    timestamps = _sample_timestamps(duration_seconds)
-    frames: list[tuple[Path, float]] = []
-
-    for index, timestamp in enumerate(timestamps):
-        frame_path = work_dir / f"frame-{index:02d}.png"
+def _extract_storyboard_frame(
+    ffmpeg: str,
+    input_spec: str,
+    timestamp: float,
+    frame_path: Path,
+    timeout: float = _STORYBOARD_FRAME_TIMEOUT_SECONDS,
+) -> bool:
+    try:
         proc = subprocess.run(
             [
                 ffmpeg,
@@ -349,11 +343,70 @@ def _build_storyboard(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=45,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
         )
-        if proc.returncode == 0 and frame_path.is_file() and frame_path.stat().st_size:
+    except subprocess.TimeoutExpired:
+        logger.warning("Timed out extracting storyboard frame at %.3fs", timestamp)
+        try:
+            frame_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return bool(proc.returncode == 0 and frame_path.is_file() and frame_path.stat().st_size)
+
+
+def _build_storyboard(
+    path: Path,
+    duration_seconds: Optional[float],
+    work_dir: Path,
+) -> tuple[Path, list[float]]:
+    """Extract timestamped representative frames into one chronological image."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found")
+
+    from PIL import Image, ImageDraw
+
+    work_dir = Path(os.path.realpath(work_dir))
+    input_spec = _ffmpeg_local_input(path)
+    timestamps = _sample_timestamps(duration_seconds)
+    frames: list[tuple[Path, float]] = []
+    deadline = time.monotonic() + _STORYBOARD_TOTAL_TIMEOUT_SECONDS
+
+    for index, timestamp in enumerate(timestamps):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "Storyboard extraction exceeded %.1fs total budget after %d/%d frames",
+                _STORYBOARD_TOTAL_TIMEOUT_SECONDS,
+                len(frames),
+                len(timestamps),
+            )
+            break
+        frame_path = work_dir / f"frame-{index:02d}.png"
+        frame_timeout = min(_STORYBOARD_FRAME_TIMEOUT_SECONDS, remaining)
+        if _extract_storyboard_frame(
+            ffmpeg, input_spec, timestamp, frame_path, timeout=frame_timeout
+        ):
             frames.append((frame_path, timestamp))
+
+    # Inflated container durations can push every midpoint seek past real EOF;
+    # fall back to the start of the stream before failing completely.
+    if not frames and 0.0 not in timestamps:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            fallback_path = work_dir / "frame-fallback-00.png"
+            frame_timeout = min(_STORYBOARD_FRAME_TIMEOUT_SECONDS, remaining)
+            if _extract_storyboard_frame(
+                ffmpeg, input_spec, 0.0, fallback_path, timeout=frame_timeout
+            ):
+                frames.append((fallback_path, 0.0))
+        else:
+            logger.warning(
+                "Skipping 0.0s storyboard fallback after exceeding %.1fs total budget",
+                _STORYBOARD_TOTAL_TIMEOUT_SECONDS,
+            )
 
     if not frames:
         raise RuntimeError("could not extract any video frames")
